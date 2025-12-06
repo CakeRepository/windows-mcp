@@ -64,11 +64,17 @@ ALLOWLIST = {
     "Get-ChildItem",
     "Get-ItemProperty",
     "Get-Command",
+    "Get-Content",
+    "Select-String",
 }
 
 def is_allowed(ps_command: str) -> bool:
     head = ps_command.strip().split()[0] if ps_command.strip() else ""
     return head in ALLOWLIST
+
+def esc(s: str) -> str:
+    """Escape a string for PowerShell single-quoted string literal."""
+    return s.replace("'", "''")
 
 # ────────────────────────────────────────────────────────────────────────────────
 # Tools
@@ -90,8 +96,9 @@ async def system_info() -> str:
 @mcp.tool(description="List Windows services with Status, Name, DisplayName (read-only).")
 async def list_services(filter: Optional[str] = None) -> str:
     if filter:
+        # filter is user input, so escape it
         cmd = (
-            f"Get-Service -Name \"{filter}\" | "
+            f"Get-Service -Name '{esc(filter)}' | "
             "Select-Object Status,Name,DisplayName | Format-Table -AutoSize | Out-String"
         )
     else:
@@ -102,12 +109,58 @@ async def list_services(filter: Optional[str] = None) -> str:
     _, out, err = ps_invoke(cmd)
     return err or out
 
+@mcp.tool(description="Get an environment variable or list all if no key is provided.")
+async def get_env(key: Optional[str] = None) -> str:
+    if key:
+        # Get specific variable, key is user input
+        # We use Get-Content -Path 'Env:\<Key>' which is cleaner and uses a whitelisted cmdlet.
+        cmd = f"Get-Content -Path 'Env:\\{esc(key)}' -ErrorAction SilentlyContinue"
+    else:
+        # List all variables
+        cmd = "Get-ChildItem Env: | Format-Table -AutoSize | Out-String"
+
+    _, out, err = ps_invoke(cmd)
+    return err or out
+
+@mcp.tool(description="Read the content of a file.")
+async def read_file(path: str) -> str:
+    p = Path(path)
+    if not p.is_absolute():
+        return "Please provide an absolute path."
+
+    # Simple safety check: Do not allow reading files that might be sensitive or binary if we can help it,
+    # but since this is a general tool, we'll rely on Get-Content's behavior and user discretion.
+    # We use -Raw to get the whole file as a string.
+    # path is user input
+    cmd = f"Get-Content -Path '{esc(str(p))}' -Raw"
+    _, out, err = ps_invoke(cmd)
+    return err or out
+
+@mcp.tool(description="Search for a pattern in a file (grep-like).")
+async def search_files(path: str, pattern: str) -> str:
+    p = Path(path)
+    if not p.is_absolute():
+        return "Please provide an absolute path."
+
+    # Select-String is PowerShell's grep
+    # path and pattern are user input
+    cmd = f"Select-String -Path '{esc(str(p))}' -Pattern '{esc(pattern)}' | Select-Object LineNumber, Line | Format-Table -AutoSize | Out-String"
+    _, out, err = ps_invoke(cmd)
+    return err or out
+
 @mcp.tool(description="List running processes with Name, Id, CPU, WS (read-only).")
-async def list_processes() -> str:
-    cmd = (
-        "Get-Process | Select-Object Name,Id,CPU,WS | "
-        "Sort-Object CPU -Descending | Format-Table -AutoSize | Out-String"
-    )
+async def list_processes(name_filter: Optional[str] = None) -> str:
+    if name_filter:
+        # name_filter is user input
+        cmd = (
+            f"Get-Process -Name '{esc(name_filter)}' | "
+            "Select-Object Name,Id,CPU,WS | Format-Table -AutoSize | Out-String"
+        )
+    else:
+        cmd = (
+            "Get-Process | Select-Object Name,Id,CPU,WS | "
+            "Sort-Object CPU -Descending | Format-Table -AutoSize | Out-String"
+        )
     _, out, err = ps_invoke(cmd)
     return err or out
 
